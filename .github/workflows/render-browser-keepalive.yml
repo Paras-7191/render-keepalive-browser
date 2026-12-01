@@ -20,12 +20,24 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-1.65.2
 
       - name: Install Playwright and Chromium
         run: |
-          python -m pip install --upgrade pip
+          pip install --upgrade pip
           pip install playwright
-          python -m playwright install chromium --with-deps
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            python -m playwright install chromium --with-deps
+          else
+            python -m playwright install chromium
+          fi
 
       - name: Run browser health check
         env:
@@ -35,3 +47,26 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scripts/wake_render.py
+
+      - name: Alert Telegram if workflow step failed
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python -c "
+          import json, os, urllib.request
+          token = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
+          chat_id = os.getenv('TELEGRAM_CHAT_ID', '').strip()
+          run_url = os.getenv('RUN_URL', '')
+          if token and chat_id:
+              msg = f'[GitHub Workflow FAILED]\nJob: Render Browser Keep-Alive\nRun: {run_url}'
+              req = urllib.request.Request(
+                  f'https://api.telegram.org/bot{token}/sendMessage',
+                  data=json.dumps({'chat_id': chat_id, 'text': msg}).encode(),
+                  headers={'Content-Type': 'application/json'},
+                  method='POST',
+              )
+              urllib.request.urlopen(req, timeout=15).read()
+          "
