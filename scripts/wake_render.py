@@ -18,16 +18,19 @@ def send_telegram(message: str) -> None:
         print("Telegram secrets not configured; skipping notification.")
         return
 
-    api_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = json.dumps({"chat_id": CHAT_ID, "text": message}).encode("utf-8")
-    req = urllib.request.Request(
-        api_url,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        resp.read()
+    try:
+        api_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+        payload = json.dumps({"chat_id": CHAT_ID, "text": message}).encode("utf-8")
+        req = urllib.request.Request(
+            api_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            resp.read()
+    except Exception as exc:
+        print(f"Warning: Failed to send Telegram notification: {exc}", file=sys.stderr)
 
 
 def main() -> int:
@@ -64,7 +67,14 @@ def main() -> int:
 
                 print(f"Attempt {attempt} ({elapsed}s): status={last_status}, body={short_body}")
 
-                if last_status == 200:
+                upper_body = last_body.upper()
+                is_waking = (
+                    last_status in (429, 502, 503)
+                    or "SERVICE WAKING UP" in upper_body
+                    or "INCOMING HTTP REQUEST DETECTED" in upper_body
+                )
+
+                if last_status == 200 and not is_waking:
                     browser.close()
                     if NOTIFY_ON_SUCCESS:
                         send_telegram(
@@ -72,13 +82,7 @@ def main() -> int:
                         )
                     return 0
 
-                is_waking = (
-                    last_status == 503
-                    or "SERVICE WAKING UP" in last_body.upper()
-                    or "INCOMING HTTP REQUEST DETECTED" in last_body.upper()
-                )
-
-                if not is_waking or time.monotonic() + POLL_INTERVAL_SEC >= deadline:
+                if not is_waking or (time.monotonic() + POLL_INTERVAL_SEC) >= deadline:
                     break
 
                 time.sleep(POLL_INTERVAL_SEC)
