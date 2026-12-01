@@ -6,7 +6,8 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 HEALTH_URL = os.getenv("HEALTH_URL", "https://winlicense-backend.onrender.com/health").strip()
-TIMEOUT_MS = int(os.getenv("TIMEOUT_MS", "90000"))
+TIMEOUT_MS = int(os.getenv("TIMEOUT_MS", "150000"))
+POLL_INTERVAL_SEC = int(os.getenv("POLL_INTERVAL_SEC", "10"))
 NOTIFY_ON_SUCCESS = os.getenv("NOTIFY_ON_SUCCESS", "true").strip().lower() == "true"
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -31,6 +32,11 @@ def send_telegram(message: str) -> None:
 
 def main() -> int:
     start = time.monotonic()
+    deadline = start + (TIMEOUT_MS / 1000.0)
+    attempt = 0
+    last_status = 0
+    last_body = ""
+
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -43,26 +49,49 @@ def main() -> int:
                 viewport={"width": 1366, "height": 768},
             )
             page = context.new_page()
-            page.set_default_timeout(TIMEOUT_MS)
+            page.set_default_timeout(30000)
 
-            response = page.goto(HEALTH_URL, wait_until="domcontentloaded", timeout=TIMEOUT_MS)
-            status = response.status if response else 0
-            body = (page.inner_text("body") or "").strip()[:200]
+            while True:
+                attempt += 1
+                remaining_ms = max(5000, int((deadline - time.monotonic()) * 1000))
+                nav_timeout = min(30000, remaining_ms)
+
+                response = page.goto(HEALTH_URL, wait_until="domcontentloaded", timeout=nav_timeout)
+                last_status = response.status if response else 0
+                last_body = (page.inner_text("body") or "").strip()
+                short_body = last_body[:200].replace("\n", " ")
+                elapsed = round(time.monotonic() - start, 2)
+
+                print(f"Attempt {attempt} ({elapsed}s): status={last_status}, body={short_body}")
+
+                if last_status == 200:
+                    browser.close()
+                    if NOTIFY_ON_SUCCESS:
+                        send_telegram(
+                            f"[Render OK]\nURL: {HEALTH_URL}\nStatus: 200\nAttempts: {attempt}\nTime: {elapsed}s"
+                        )
+                    return 0
+
+                is_waking = (
+                    last_status == 503
+                    or "SERVICE WAKING UP" in last_body.upper()
+                    or "INCOMING HTTP REQUEST DETECTED" in last_body.upper()
+                )
+
+                if not is_waking or time.monotonic() + POLL_INTERVAL_SEC >= deadline:
+                    break
+
+                time.sleep(POLL_INTERVAL_SEC)
+
             browser.close()
 
         elapsed = round(time.monotonic() - start, 2)
-        print(f"Result: status={status}, elapsed={elapsed}s, body={body}")
-
-        if status == 200:
-            if NOTIFY_ON_SUCCESS:
-                send_telegram(
-                    f"[Render OK]\nURL: {HEALTH_URL}\nStatus: {status}\nTime: {elapsed}s"
-                )
-            return 0
-
-        send_telegram(
-            f"[Render FAILED]\nURL: {HEALTH_URL}\nStatus: {status}\nTime: {elapsed}s\nBody: {body}"
+        fail_msg = (
+            f"[Render FAILED]\nURL: {HEALTH_URL}\nStatus: {last_status}\n"
+            f"Attempts: {attempt}\nTime: {elapsed}s\nBody: {last_body[:200]}"
         )
+        print(fail_msg, file=sys.stderr)
+        send_telegram(fail_msg)
         return 1
 
     except Exception as exc:
