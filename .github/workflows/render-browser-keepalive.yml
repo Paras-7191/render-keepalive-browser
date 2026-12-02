@@ -1,11 +1,11 @@
 name: Render Browser Keep-Alive
 
 on:
-  schedule:
+  # schedule:
     # 08:00, 08:10, 08:20 AM IST = 02:30, 02:40, 02:50 UTC
-    - cron: "30,40,50 2 * * *"
+    # - cron: "30,40,50 2 * * *"
     # 08:30 AM IST (03:00 UTC) to 08:50 PM IST (15:20 UTC) every 10 min
-    - cron: "*/10 3-15 * * *"
+    # - cron: "*/10 3-15 * * *"
   workflow_dispatch:
 
 jobs:
